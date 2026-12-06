@@ -1,7 +1,4 @@
 # ReleaseLab
-
-**Work in Progress — this project is not complete.** The API and automation are implemented, but the full GitLab-to-Kubernetes deployment flow still requires validation.
-
 A DevOps portfolio project built around a small NestJS REST API. ReleaseLab combines GitLab CI, Docker, Kubernetes, Argo CD, HashiCorp Vault and Bash to build, test and deploy versioned application images through GitOps.
 
 ## Architecture
