@@ -1,6 +1,10 @@
 # ReleaseLab
 
-A DevOps GitOps portfolio project built around a small NestJS REST API. ReleaseLab uses GitHub Actions, GitHub Container Registry (GHCR), Docker, Kubernetes (`kind`), Argo CD, and HashiCorp Vault (Kubernetes Auth + Agent Injector) to build, test, publish, and deploy immutable, commit-SHA-tagged images through GitOps.
+[![CI/CD](https://github.com/JozefKovalcin/releaselab/actions/workflows/ci.yml/badge.svg)](https://github.com/JozefKovalcin/releaselab/actions/workflows/ci.yml)
+[![GHCR](https://img.shields.io/badge/GHCR-public%20image-blue?logo=github)](https://github.com/JozefKovalcin/releaselab/pkgs/container/releaselab)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+A DevOps GitOps portfolio project built around a NestJS REST API. ReleaseLab uses GitHub Actions, GitHub Container Registry (GHCR), Docker, Kubernetes (`kind`), Argo CD, and HashiCorp Vault (Kubernetes Auth + Agent Injector) to build, test, publish, and deploy immutable `sha-<commit>` images through GitOps.
 
 ## Architecture
 
@@ -20,23 +24,24 @@ GitHub repository (main)
                                       └─ ReleaseLab API pod (non-root, read-only FS)
 ```
 
-Argo CD watches `deploy/overlays/dev` directly on GitHub `main`. CI never needs access to the Kubernetes cluster, and commits under `deploy/**`, `docs/**`, or `README.md` do not trigger a build loop.
+Argo CD watches `deploy/overlays/dev` directly on GitHub `main`. CI never requires Kubernetes cluster access, and commits under `deploy/**`, `docs/**`, or `README.md` do not trigger a build loop.
 
-## Project status
+## Verified end-to-end
 
-End-to-end verified on GitHub Actions, GHCR, and a local `kind` cluster (`v1.34.3`) with Argo CD (`v3.2.0`) and Vault (Helm + Agent Injector):
+Verified on GitHub Actions, GHCR, and a local `kind` cluster (`v1.34.3`) with Argo CD (`v3.2.0`) and HashiCorp Vault (Helm + Agent Injector):
 
-- REST API with input validation, file/env API key auth (`RELEASELAB_API_KEY_FILE` / `RELEASELAB_API_KEY`), and in-memory storage.
-- Unit and HTTP integration tests (4/4 passing), including rejected unauthorized writes (`401`) and Vault-injected secret file loading.
-- [GitHub Actions CI/CD pipeline](https://github.com/JozefKovalcin/releaselab/actions/workflows/ci.yml) passing all four jobs (`build`, `test`, `publish_image`, `update_gitops`) on real releases ([run `50794215832`](https://github.com/JozefKovalcin/releaselab/actions/runs/50794215832) for `1.0.0`, [run `50795367568`](https://github.com/JozefKovalcin/releaselab/actions/runs/50795367568) for `1.1.0`).
-- Public immutable container images published to [GHCR (`ghcr.io/jozefkovalcin/releaselab`)](https://github.com/JozefKovalcin/releaselab/pkgs/container/releaselab) with `sha-<40-hex-commit>` tags.
-- Automated Kustomize overlay updates by `github-actions[bot]` with stale-build protection, concurrency serialization, and verified `paths-ignore` loop prevention.
-- Argo CD synchronization (`Synced` / `Healthy`), automatic self-healing (`2 → 1` replicas in under 3 seconds), and GitOps rollback (`1.1.0 → 1.0.0`).
-- Vault Kubernetes Auth (`releaselab-app` ServiceAccount role, `token_no_default_policy=true`) injecting `secret/data/releaselab/runtime` via Agent Injector, with denied access (`403 permission denied`) verified on `secret/data/releaselab/forbidden`.
+| Capability | Verified outcome | Evidence |
+| --- | --- | --- |
+| CI/CD & GHCR | All 4 jobs passing on real releases; public immutable `sha-<40-hex>` images published without manual auth | [Run `50794215832`](https://github.com/JozefKovalcin/releaselab/actions/runs/50794215832) (`1.0.0`), [Run `50795367568`](https://github.com/JozefKovalcin/releaselab/actions/runs/50795367568) (`1.1.0`), [GHCR package](https://github.com/JozefKovalcin/releaselab/pkgs/container/releaselab) |
+| GitOps updates & loop guard | `github-actions[bot]` commits only `deploy/overlays/dev/kustomization.yaml`; zero duplicate CI runs triggered | Commits `8ec5b59`, `0cfc15c` ([logs](docs/demo.md#1-github-actions--ghcr--kustomize-commit-100)) |
+| Argo CD sync & self-heal | App reaches `Synced` / `Healthy`; out-of-band `2 → 1` replica drift automatically restored in < 3 s | Screenshot below & [self-heal log](docs/demo.md#4-argo-cd-self-healing-2--1-replicas) |
+| GitOps rollback | `1.1.0 → 1.0.0` rolled back through Git with no CI loop (`deploy/overlays/dev` remains pinned to `sha-3132b4c...`) | Commit `908ce04` ([rollback log](docs/demo.md#5-new-release-110--gitops-rollback-100)) |
+| Vault Kubernetes Auth | `releaselab-app` role (`token_no_default_policy=true`) renders `/vault/secrets/api-key`; `403` denied on forbidden path; API returns `401` vs `201` | [Vault & API logs](docs/demo.md#3-vault-kubernetes-auth--least-privilege) |
+| App & script tests | 4/4 unit & HTTP tests (including `RELEASELAB_API_KEY_FILE`), stale-build guard, idempotency, merge & rollback tests | `npm test`, `scripts/test-gitops.sh` |
 
 ![Argo CD Synced and Healthy](docs/assets/argocd-synced-healthy.png)
 
-This is a local learning environment, not a production deployment. Vault runs in dev mode and application data is stored in memory (resetting on pod restart).
+> This is a local learning environment, not a production deployment. Vault runs in dev mode and application data is stored in memory (resetting on pod restart).
 
 ## API
 
