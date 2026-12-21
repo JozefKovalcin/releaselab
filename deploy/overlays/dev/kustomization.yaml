@@ -2,8 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: releaselab
 resources:
-- ../../base
+  - ../../base
 images:
-- name: release-demo
-  newName: ghcr.io/jozefkovalcin/releaselab
-  newTag: sha-6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb
+  - name: release-demo
+    newName: ghcr.io/jozefkovalcin/releaselab
+    newTag: sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
