@@ -32,6 +32,8 @@ sha_a=$(git rev-parse HEAD)
 git remote add origin "$tmp/upstream.git"
 git push -q -u origin main
 git clone -q "$tmp/upstream.git" "$tmp/worker"
+git -C "$tmp/worker" config user.name 'ReleaseLab Test'
+git -C "$tmp/worker" config user.email 'test@example.invalid'
 git -C "$tmp/worker" config core.autocrlf false
 if [[ -d "$ROOT/app/node_modules/yaml" ]]; then
   mkdir -p "$tmp/worker/app/node_modules"
