@@ -4,5 +4,5 @@ namespace: releaselab
 resources: [../../base]
 images:
   - name: release-demo
-    newName: registry.gitlab.com/REPLACE_ME/releaselab
+    newName: ghcr.io/jozefkovalcin/releaselab
     newTag: bootstrap

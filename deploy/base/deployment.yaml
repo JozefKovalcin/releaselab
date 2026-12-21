@@ -10,10 +10,20 @@ spec:
   template:
     metadata:
       labels: { app: releaselab }
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "releaselab-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-run-as-user: "1000"
+        vault.hashicorp.com/agent-run-as-group: "1000"
+        vault.hashicorp.com/agent-inject-secret-api-key: "secret/data/releaselab/runtime"
+        vault.hashicorp.com/agent-inject-template-api-key: |
+          {{- with secret "secret/data/releaselab/runtime" -}}
+          {{ .Data.data.api_key }}
+          {{- end }}
     spec:
-      automountServiceAccountToken: false
-      imagePullSecrets:
-        - name: gitlab-registry
+      serviceAccountName: releaselab
+      automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -26,11 +36,8 @@ spec:
             - name: http
               containerPort: 3000
           env:
-            - name: RELEASELAB_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: releaselab-api
-                  key: api_key
+            - name: RELEASELAB_API_KEY_FILE
+              value: /vault/secrets/api-key
           readinessProbe:
             httpGet: { path: /health, port: http }
             initialDelaySeconds: 2

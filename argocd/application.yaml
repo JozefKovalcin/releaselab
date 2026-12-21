@@ -6,7 +6,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://gitlab.com/REPLACE_ME/releaselab.git
+    repoURL: https://github.com/JozefKovalcin/releaselab.git
     targetRevision: main
     path: deploy/overlays/dev
   destination:
