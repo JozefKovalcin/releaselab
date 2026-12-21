@@ -1,76 +1,139 @@
-# Release and rollback demonstration
+# Verified End-to-End Demonstration
 
-These scenarios require a configured GitLab project, an online runner, initialized Vault and a healthy Argo CD application. Full validation of this flow is pending.
+All scenarios below were executed and verified on December 21, 2026 against GitHub Actions, GHCR, and a local `kind` cluster running Argo CD `v3.2.0` and HashiCorp Vault (Helm chart with Agent Injector). No secrets, passwords, or tokens are printed or committed.
 
-## Deploy a new version
+## 1. GitHub Actions → GHCR → Kustomize Commit (`1.0.0`)
 
-1. Update the version in `app/package.json` and run `npm install --package-lock-only` from `app/`.
-2. Commit and push the change to the default branch. Record the source commit SHA.
-3. Confirm that all five GitLab stages pass and review the JUnit report.
-4. Verify the image tag in the registry and the separate commit updating the development overlay.
-5. Wait for Argo CD to report `Synced` and `Healthy`.
-6. Restart the port-forward if the previous pod was replaced, then check the deployed version.
+- Source commit: `3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9` (`fix(test): set git author identity in isolated GitOps test worker`)
+- Workflow run: [`50794215832`](https://github.com/JozefKovalcin/releaselab/actions/runs/50794215832) — **Success**
+  - `build`: 13s
+  - `test`: 16s
+  - `publish_image`: 24s → `ghcr.io/jozefkovalcin/releaselab:sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9`
+  - `update_gitops`: 15s → commit `8ec5b59348bb5c5fa41edf28a8c436d14abb85e2` (`chore(gitops): deploy sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9`) modifying only `deploy/overlays/dev/kustomization.yaml`
+- Anonymous GHCR pull check:
 
-```bash
-kubectl --context kind-releaselab -n releaselab rollout status deployment/releaselab --timeout=180s
-kubectl --context kind-releaselab -n releaselab port-forward service/releaselab 3000:80
+```text
+Digest: sha256:b75b6c12d8880dd56b45438ba315b1521586ab881ac859afd8d9e99537f51d63
+Status: Downloaded newer image for ghcr.io/jozefkovalcin/releaselab:sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
 ```
 
-In another terminal, replace `SOURCE_SHA` with the full application commit SHA:
+- Verified that bot commit `8ec5b59` did **not** trigger a duplicate CI run (`paths-ignore: ['deploy/**']`).
 
-```bash
-bash scripts/smoke-test.sh http://127.0.0.1:3000 SOURCE_SHA
-curl http://127.0.0.1:3000/version
+## 2. Argo CD Sync (`Synced` / `Healthy`)
+
+```text
+application.argoproj.io/releaselab created
+[1] Synced Progressing 8ec5b59348bb5c5fa41edf28a8c436d14abb85e2
+[4] Synced Healthy 8ec5b59348bb5c5fa41edf28a8c436d14abb85e2
+deployment "releaselab" successfully rolled out
 ```
 
-The application reports the source SHA used to build the image, which differs from the subsequent GitOps commit SHA.
+![Argo CD Synced and Healthy](assets/argocd-synced-healthy.png)
 
-## Block a release with a failing test
+Visible resource tree: `Application/releaselab` → `Service/releaselab`, `ServiceAccount/releaselab`, and `Deployment/releaselab` (`rev:1`) → `ReplicaSet/releaselab-57df74556` → `Pod/releaselab-57df74556-44frq` (`Running`, `1/1`).
 
-On a demonstration branch, change the expected release count in `app/test/releases.test.ts` from `2` to `999` and push the change. The test job must fail and image packaging must remain blocked.
+## 3. Vault Kubernetes Auth & Least Privilege
 
-To exercise the publication gate, repeat on the default branch of a dedicated demo project. Registry publication and GitOps updates must remain blocked, with the deployed version unchanged. Revert the failing change afterwards.
+### Init container (`vault-agent-init`) log excerpt
 
-## Verify Vault access restrictions
-
-The Vault test reads the allowed secret and requires HTTP `403` when reading `secret/data/releaselab/forbidden`. The initialization script creates that forbidden fixture so the check tests authorization against an existing path.
-
-For a local token-mode run, build the application and initialize Vault first:
-
-```bash
-bash scripts/init-vault.sh token
-export VAULT_ADDR=http://127.0.0.1:8200
-export VAULT_AUTH_MODE=token
-export VAULT_TOKEN="$(cat .local/ci-vault-token)"
-node scripts/vault-test.mjs
-unset VAULT_TOKEN
+```text
+2026-12-21T11:52:34.855Z [INFO]  agent.auth.handler: authenticating
+2026-12-21T11:52:34.893Z [INFO]  agent.auth.handler: authentication successful, sending token to sinks
+2026-12-21T11:52:34.894Z [INFO]  agent.sink.file: token written: path=/home/vault/.vault-token
+2026-12-21T11:52:34.903Z [INFO]  agent: (runner) rendered "(dynamic)" => "/vault/secrets/api-key"
 ```
 
-Use the GitLab pipeline to validate the JWT variant. Do not use a Vault root token for the denied-path test.
+### Scoped ServiceAccount login and denied-path verification
 
-## Roll back through Git
+Authenticated with a projected token from `ServiceAccount/releaselab` against `auth/kubernetes/login` (`role=releaselab-app`):
 
-Wait for pending publish/update jobs to finish or cancel them before starting a manual rollback. Choose a previously verified image whose full SHA tag still exists in the registry.
+```text
+login_ok=true policies=[releaselab-app] ttl=3600s metadata={"role":"releaselab-app","service_account_name":"releaselab","service_account_namespace":"releaselab","service_account_secret_name":"","service_account_uid":"028afe6b-134c-4f37-9903-723e91e654f6"}
+allowed_read=OK path=secret/data/releaselab/runtime version=1 keys=[api_key]
+forbidden_read_exit=2
+Error reading secret/data/releaselab/forbidden: Error making API request.
 
-Replace the image path and `PREVIOUS_SHA` below with your project values:
+URL: GET http://127.0.0.1:8200/v1/secret/data/releaselab/forbidden
+Code: 403. Errors:
+
+* 1 error occurred:
+	* permission denied
+```
+
+### Live Pod API verification (using Vault-injected key file)
+
+```text
+GET /health -> 200 {"status":"ok"}
+GET /version -> 200 {"version":"1.0.0","commitSha":"3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9"}
+POST /releases (invalid key) -> 401
+POST /releases (Vault-injected key) -> 201 {"id":"91465665-5cba-46d6-a32a-ab179de87126","version":"1.0.0","notes":"vault-k8s-auth-verified","createdAt":"2026-12-21T11:54:00.865Z"}
+GET /releases -> 200 count=2
+```
+
+## 4. Argo CD Self-Healing (`2 → 1` replicas)
+
+```text
+Before: 2026-12-21T11:56:41.6949916Z
+releaselab   1     1     1
+Scale to 2: 2026-12-21T11:56:41.7718261Z
+deployment.apps/releaselab scaled
+11:56:41Z spec/curr/ready=2 2 1 | argocd=Synced Healthy
+11:56:44Z spec/curr/ready=1 1 1 | argocd=Synced Healthy
+11:56:46Z spec/curr/ready=1 1 1 | argocd=Synced Healthy
+
+LAST SEEN   TYPE     REASON              OBJECT                  MESSAGE
+4m13s       Normal   ScalingReplicaSet   deployment/releaselab   Scaled up replica set releaselab-57df74556 from 0 to 1
+5s          Normal   ScalingReplicaSet   deployment/releaselab   Scaled up replica set releaselab-57df74556 from 1 to 2
+4s          Normal   ScalingReplicaSet   deployment/releaselab   Scaled down replica set releaselab-57df74556 from 2 to 1
+```
+
+Argo CD detected the out-of-band replica drift and restored `replicas: 1` from Git in under 3 seconds.
+
+## 5. New Release (`1.1.0`) & GitOps Rollback (`1.0.0`)
+
+### Forward release (`1.1.0`)
+
+- Source commit: `6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb` (`feat: bump application version to 1.1.0`)
+- Workflow run: [`50795367568`](https://github.com/JozefKovalcin/releaselab/actions/runs/50795367568) — **Success** (`build` 12s, `test` 15s, `publish_image` 26s, `update_gitops` 10s)
+- Bot GitOps commit: `0cfc15c6c626115f4160c7c9bc98dc3ec263548b` (`chore(gitops): deploy sha-6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb`)
+
+```text
+[0] Synced Healthy 8ec5b59348bb5c5fa41edf28a8c436d14abb85e2 | ghcr.io/jozefkovalcin/releaselab:sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
+[1] Synced Progressing 0cfc15c6c626115f4160c7c9bc98dc3ec263548b | ghcr.io/jozefkovalcin/releaselab:sha-6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb
+[3] Synced Healthy 0cfc15c6c626115f4160c7c9bc98dc3ec263548b | ghcr.io/jozefkovalcin/releaselab:sha-6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb
+deployment "releaselab" successfully rolled out
+1.1.0 GET /version -> {"version":"1.1.0","commitSha":"6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb"}
+```
+
+### Rollback via Git (`1.0.0`)
 
 ```bash
-git switch main
-git pull --ff-only
-bash scripts/bump-image.sh registry.gitlab.com/YOUR_NAMESPACE/releaselab PREVIOUS_SHA
-git diff -- deploy/overlays/dev/kustomization.yaml
+bash scripts/bump-image.sh ghcr.io/jozefkovalcin/releaselab sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
 git add deploy/overlays/dev/kustomization.yaml
-git commit -m 'chore(gitops): roll back development image'
+git commit -m "chore(gitops): roll back development image to sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9"
 git push origin main
 ```
 
-Argo CD applies the older image from the new Git commit. After the rollout, verify the previous SHA with the smoke test. Application data resets because storage is in memory.
+- Rollback commit: `908ce04a34244151233ba069d97829d49173bbe0`
 
-## Verify self-healing
+```text
+[0] Synced Healthy 0cfc15c6c626115f4160c7c9bc98dc3ec263548b | ghcr.io/jozefkovalcin/releaselab:sha-6f8638d265b4bd7aaeb8972b5e99e8a6e434d8cb
+[1] Synced Progressing 908ce04a34244151233ba069d97829d49173bbe0 | ghcr.io/jozefkovalcin/releaselab:sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
+[2] Synced Healthy 908ce04a34244151233ba069d97829d49173bbe0 | ghcr.io/jozefkovalcin/releaselab:sha-3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
+deployment "releaselab" successfully rolled out
+Rollback 1.0.0 GET /version -> {"version":"1.0.0","commitSha":"3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9"}
+```
+
+Checked `gh run list --limit 3` afterwards: the latest workflow run remained `50795367568` (`6f8638d`), confirming the `deploy/**` rollback commit triggered **no** CI loop.
+
+## Re-run the checks yourself
 
 ```bash
+# Smoke test against a running cluster
+kubectl --context kind-releaselab -n releaselab port-forward svc/releaselab 3000:80
+bash scripts/smoke-test.sh http://127.0.0.1:3000 3132b4cbc4d314a0139d8d924e405d5dfb5cc0a9
+
+# Self-heal check
 kubectl --context kind-releaselab -n releaselab scale deployment/releaselab --replicas=2
 kubectl --context kind-releaselab -n releaselab get deployment releaselab -w
 ```
-
-Argo CD should restore the single replica declared in Git. This checks reconciliation only; multiple replicas do not share the in-memory release store.

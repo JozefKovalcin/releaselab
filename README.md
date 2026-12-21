@@ -1,44 +1,42 @@
 # ReleaseLab
-A DevOps portfolio project built around a small NestJS REST API. ReleaseLab combines GitLab CI, Docker, Kubernetes, Argo CD, HashiCorp Vault and Bash to build, test and deploy versioned application images through GitOps.
+
+A DevOps GitOps portfolio project built around a small NestJS REST API. ReleaseLab uses GitHub Actions, GitHub Container Registry (GHCR), Docker, Kubernetes (`kind`), Argo CD, and HashiCorp Vault (Kubernetes Auth + Agent Injector) to build, test, publish, and deploy immutable, commit-SHA-tagged images through GitOps.
 
 ## Architecture
 
 ```text
-GitLab repository
-  └─ GitLab Runner (Docker)
-      ├─ build → compiled application
-      ├─ test ← Vault API key
-      ├─ build_image → image.tar
-      ├─ push → GitLab Container Registry
-      └─ update_gitops → Kustomize image tag commit
-                              │
-                         Argo CD sync
-                              │
-                     Kubernetes (kind)
-                              └─ ReleaseLab API
+GitHub repository (main)
+  └─ GitHub Actions (paths-ignore: deploy/**, docs/**, README.md)
+      ├─ build          → compiled TypeScript + YAML/Kustomize validation
+      ├─ test           → unit & HTTP integration tests + GitOps script tests
+      ├─ publish_image  → ghcr.io/jozefkovalcin/releaselab:sha-<commit-sha>
+      └─ update_gitops  → commit updating deploy/overlays/dev/kustomization.yaml
+                                      │
+                                 Argo CD sync (prune + selfHeal)
+                                      │
+                             Kubernetes (kind)
+                                      ├─ Vault Agent Injector (Kubernetes Auth)
+                                      │    └─ /vault/secrets/api-key (least privilege)
+                                      └─ ReleaseLab API pod (non-root, read-only FS)
 ```
 
-The GitHub repository hosts the portfolio source and a reference GitHub Actions workflow. The deployment pipeline is designed to run from a GitLab repository with a local Docker runner. Argo CD watches `deploy/overlays/dev`; CI does not require cluster access.
+Argo CD watches `deploy/overlays/dev` directly on GitHub `main`. CI never needs access to the Kubernetes cluster, and commits under `deploy/**`, `docs/**`, or `README.md` do not trigger a build loop.
 
 ## Project status
 
-Implemented and verified locally:
+End-to-end verified on GitHub Actions, GHCR, and a local `kind` cluster (`v1.34.3`) with Argo CD (`v3.2.0`) and Vault (Helm + Agent Injector):
 
-- REST API with validation, API key authentication and in-memory storage.
-- Unit and HTTP integration tests, including rejected unauthorized writes.
-- Vault secret retrieval with a scoped token and a denied-path check.
-- Kustomize rendering and GitOps script tests covering stale builds, merge commits and rollback.
+- REST API with input validation, file/env API key auth (`RELEASELAB_API_KEY_FILE` / `RELEASELAB_API_KEY`), and in-memory storage.
+- Unit and HTTP integration tests (4/4 passing), including rejected unauthorized writes (`401`) and Vault-injected secret file loading.
+- [GitHub Actions CI/CD pipeline](https://github.com/JozefKovalcin/releaselab/actions/workflows/ci.yml) passing all four jobs (`build`, `test`, `publish_image`, `update_gitops`) on real releases ([run `50794215832`](https://github.com/JozefKovalcin/releaselab/actions/runs/50794215832) for `1.0.0`, [run `50795367568`](https://github.com/JozefKovalcin/releaselab/actions/runs/50795367568) for `1.1.0`).
+- Public immutable container images published to [GHCR (`ghcr.io/jozefkovalcin/releaselab`)](https://github.com/JozefKovalcin/releaselab/pkgs/container/releaselab) with `sha-<40-hex-commit>` tags.
+- Automated Kustomize overlay updates by `github-actions[bot]` with stale-build protection, concurrency serialization, and verified `paths-ignore` loop prevention.
+- Argo CD synchronization (`Synced` / `Healthy`), automatic self-healing (`2 → 1` replicas in under 3 seconds), and GitOps rollback (`1.1.0 → 1.0.0`).
+- Vault Kubernetes Auth (`releaselab-app` ServiceAccount role, `token_no_default_policy=true`) injecting `secret/data/releaselab/runtime` via Agent Injector, with denied access (`403 permission denied`) verified on `secret/data/releaselab/forbidden`.
 
-The [reference GitHub Actions workflow](https://github.com/JozefKovalcin/releaselab/actions/workflows/ci.yml) also passes application build, HTTP tests, Docker image packaging and artifact upload.
+![Argo CD Synced and Healthy](docs/assets/argocd-synced-healthy.png)
 
-Still to validate:
-
-- GitLab runner registration and the complete GitLab pipeline.
-- GitLab ID token authentication against Vault.
-- GitLab container build, artifact transfer and registry publishing.
-- Argo CD synchronization, self-healing and version changes on a running cluster.
-
-This is a local learning environment, not a production deployment. Vault runs in dev mode, the runner uses the host Docker socket, and application data is lost on restart.
+This is a local learning environment, not a production deployment. Vault runs in dev mode and application data is stored in memory (resetting on pod restart).
 
 ## API
 
@@ -60,7 +58,7 @@ Invalid requests return `400`; missing or incorrect API keys return `401`.
 
 ## Run locally
 
-Requires Node.js 24, npm and Bash.
+Requires Node.js 24, npm, and Bash.
 
 ```bash
 cd app
@@ -83,35 +81,33 @@ Local tests generate an ephemeral API key. CI requires an injected key. JUnit re
 
 ## Delivery pipeline
 
-| Stage | Output |
+| Job | Purpose |
 | --- | --- |
-| `build` | Compiled TypeScript in `app/dist/` |
-| `test` | Unit and HTTP tests using a key retrieved from Vault |
-| `build_image` | Verified build packaged as `image.tar` |
-| `push` | Image published with the full commit SHA as its tag |
-| `update_gitops` | Commit updating the development overlay |
+| `build` | Compile TypeScript (`app/dist/`), validate YAML & workflow invariants, render Kustomize overlay |
+| `test` | Run unit/HTTP integration tests with masked ephemeral key and isolated GitOps script tests |
+| `publish_image` | Build container image from verified `dist/` and push immutable `sha-<commit-sha>` tag to GHCR on `main` |
+| `update_gitops` | Commit updated `deploy/overlays/dev/kustomization.yaml` on `main` (serialized, stale-build guarded) |
 
-Image publication and GitOps updates run only for pushes to the default branch. Deployment-only commits do not trigger another build. GitOps updates are serialized and reject stale builds.
+Image publication and GitOps updates run only on pushes to `main`. Deployment-only and documentation commits are ignored via `paths-ignore`.
 
 ## Repository layout
 
 ```text
-app/                      REST API and tests
-.github/workflows/ci.yml   Reference GitHub Actions workflow
-.gitlab-ci.yml            GitLab delivery pipeline
-Dockerfile                Application image
-infra/                    Runner, Vault and kind configuration
-deploy/                   Kubernetes manifests and Kustomize overlay
-argocd/                   Argo CD application
-scripts/                  Bootstrap, testing and GitOps automation
-docs/                     Setup, CI design and demonstration guide
+app/                       NestJS REST API and tests
+.github/workflows/ci.yml   Primary GitHub Actions CI/CD pipeline
+Dockerfile                 Multi-stage runtime image (non-root, OCI source label)
+infra/                     kind cluster config and Vault Helm values / policy
+deploy/                    Kubernetes base manifests and dev Kustomize overlay
+argocd/                    Argo CD Application manifest
+scripts/                   Bootstrap, Vault config, smoke, and GitOps automation
+docs/                      Setup guide, pipeline design, demo evidence, screenshot
 ```
 
 ## Documentation
 
-- [Environment setup](docs/setup.md)
-- [CI migration and design](docs/ci-migration.md)
-- [Release and rollback demonstration](docs/demo.md)
+- [Verified release, Vault, self-heal, and rollback evidence](docs/demo.md)
+- [Environment setup (`kind` + Argo CD + Vault)](docs/setup.md)
+- [Pipeline design and GitOps mechanics](docs/ci-migration.md)
 
 ## Configuration checks
 
@@ -120,8 +116,8 @@ Run from the repository root after installing application dependencies:
 ```bash
 node scripts/validate.mjs
 for file in scripts/*.sh; do bash -n "$file"; done
-kustomize build deploy/overlays/dev
+kubectl kustomize deploy/overlays/dev
 bash scripts/test-gitops.sh
 ```
 
-The GitOps test uses isolated local repositories and does not push to GitHub or GitLab.
+The GitOps test uses isolated temporary repositories and does not push to GitHub.
